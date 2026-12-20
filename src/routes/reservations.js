@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { Router } from 'express';
 import db from '../db.js';
+import { isDateTime } from '../utils/isDateTime.js';
+import { requireAdmin } from '../utils/requireAdmin.js';
 import { validateReservation } from '../utils/validateReservation.js';
 
 const router = Router();
@@ -19,6 +21,16 @@ const insertReservation = db.query(`
   VALUES (?, ?, ?, ?, ?, ?)
   RETURNING code, table_id, name, phone, party_size, reserved_at, created_at
 `);
+
+// substr(..., 1, 10) is the UTC date part of the stored time, e.g. 2027-01-10
+const listReservations = db.query(`
+  SELECT r.code, r.table_id, t.number AS table_number, r.name, r.phone, r.party_size, r.reserved_at, r.created_at
+  FROM reservations r
+  JOIN dining_tables t ON t.id = r.table_id
+  WHERE ? IS NULL OR substr(r.reserved_at, 1, 10) = ?
+  ORDER BY r.reserved_at, r.id
+`);
+const deleteByCode = db.query('DELETE FROM reservations WHERE code = ?');
 
 // check and insert as one unit, so two bookings can't both take the same slot
 const book = db.transaction((tableId, name, phone, partySize, reservedAt) => {
@@ -63,6 +75,28 @@ router.post('/api/reservations', (req, res) => {
   }
 
   res.status(201).json(result.body);
+});
+
+// staff only: the bookings (with phone numbers) for one day, or all of them
+router.get('/api/reservations', requireAdmin, (req, res) => {
+  const { date } = req.query;
+
+  if (date !== undefined && (typeof date !== 'string' || !isDateTime(`${date}T00:00Z`))) {
+    return res.status(400).json({ error: 'date must be a real date like 2027-01-10' });
+  }
+
+  res.json(listReservations.all(date ?? null, date ?? null));
+});
+
+// the private code is the only thing needed to cancel, so no key
+router.delete('/api/reservations/:code', (req, res) => {
+  const { changes } = deleteByCode.run(req.params.code);
+
+  if (changes === 0) {
+    return res.status(404).json({ error: 'Reservation not found' });
+  }
+
+  res.status(204).end();
 });
 
 export default router;
