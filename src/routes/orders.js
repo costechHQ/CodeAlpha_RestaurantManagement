@@ -1,5 +1,7 @@
 import { Router } from 'express';
 import db from '../db.js';
+import { requireAdmin } from '../utils/requireAdmin.js';
+import { ORDER_STATUSES } from '../utils/orderStatus.js';
 import { validateOrder } from '../utils/validateOrder.js';
 
 const router = Router();
@@ -11,6 +13,30 @@ const insertLine = db.query(`
   INSERT INTO order_items (order_id, menu_item_id, quantity, unit_price_cents)
   VALUES (?, ?, ?, ?)
 `);
+
+const ORDER_COLUMNS = `
+  SELECT o.id, o.table_id, t.number AS table_number, o.status, o.created_at
+  FROM orders o
+  JOIN dining_tables t ON t.id = o.table_id
+`;
+// "? IS NULL OR ..." lets one query handle both "all" and "one status"
+const listOrders = db.query(`${ORDER_COLUMNS} WHERE ? IS NULL OR o.status = ? ORDER BY o.id`);
+const findOrder = db.query(`${ORDER_COLUMNS} WHERE o.id = ?`);
+const findLines = db.query(`
+  SELECT oi.menu_item_id, m.name, oi.quantity, oi.unit_price_cents,
+         oi.quantity * oi.unit_price_cents AS line_total_cents
+  FROM order_items oi
+  JOIN menu_items m ON m.id = oi.menu_item_id
+  WHERE oi.order_id = ?
+  ORDER BY oi.id
+`);
+
+// add the items and the total to an order row
+function withItems(order) {
+  const items = findLines.all(order.id);
+  const total_cents = items.reduce((sum, line) => sum + line.line_total_cents, 0);
+  return { ...order, items, total_cents };
+}
 
 // Everything or nothing: if any item is bad, no order is saved
 const placeOrder = db.transaction((tableId, items) => {
@@ -63,6 +89,31 @@ router.post('/api/orders', (req, res) => {
   }
 
   res.status(201).json(result.body);
+});
+
+// staff only: all orders, oldest first, optionally only one status
+router.get('/api/orders', requireAdmin, (req, res) => {
+  const { status } = req.query;
+
+  if (status !== undefined && !ORDER_STATUSES.includes(status)) {
+    return res.status(400).json({ error: `status must be one of: ${ORDER_STATUSES.join(', ')}` });
+  }
+
+  res.json(listOrders.all(status ?? null, status ?? null).map(withItems));
+});
+
+router.get('/api/orders/:id', (req, res) => {
+  if (!/^\d+$/.test(req.params.id)) {
+    return res.status(400).json({ error: 'Order id must be a whole number' });
+  }
+
+  const order = findOrder.get(Number(req.params.id));
+
+  if (!order) {
+    return res.status(404).json({ error: 'Order not found' });
+  }
+
+  res.json(withItems(order));
 });
 
 export default router;
