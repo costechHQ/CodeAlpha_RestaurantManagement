@@ -1,5 +1,5 @@
-// date, time and timezone, e.g. 2027-01-10T18:00:00Z or 2027-01-10T19:00+01:00
-const DATE_TIME = /^(\d{4})-(\d{2})-(\d{2})T\d{2}:\d{2}(:\d{2})?(Z|[+-]\d{2}:\d{2})$/;
+// date, time and timezone, e.g. 2027-01-10T18:00:00Z, 2027-01-10T18:00:00.000Z or 2027-01-10T19:00+01:00
+const DATE_TIME = /^(\d{4})-(\d{2})-(\d{2})T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/;
 
 export function isDateTime(value) {
   const match = typeof value === 'string' && value.match(DATE_TIME);
