@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import db from '../db.js';
 import { requireAdmin } from '../utils/requireAdmin.js';
-import { ORDER_STATUSES } from '../utils/orderStatus.js';
+import { NEXT_STATUSES, ORDER_STATUSES } from '../utils/orderStatus.js';
 import { validateOrder } from '../utils/validateOrder.js';
 
 const router = Router();
@@ -30,6 +30,9 @@ const findLines = db.query(`
   WHERE oi.order_id = ?
   ORDER BY oi.id
 `);
+
+// the AND status = ? part makes sure nobody changed the order since we read it
+const updateStatus = db.query('UPDATE orders SET status = ? WHERE id = ? AND status = ?');
 
 // add the items and the total to an order row
 function withItems(order) {
@@ -114,6 +117,35 @@ router.get('/api/orders/:id', (req, res) => {
   }
 
   res.json(withItems(order));
+});
+
+// staff only: move an order along (placed -> preparing -> served -> paid, or cancelled)
+router.patch('/api/orders/:id/status', requireAdmin, (req, res) => {
+  if (!/^\d+$/.test(req.params.id)) {
+    return res.status(400).json({ error: 'Order id must be a whole number' });
+  }
+
+  const { status } = req.body ?? {};
+
+  if (!ORDER_STATUSES.includes(status)) {
+    return res.status(400).json({ error: `status must be one of: ${ORDER_STATUSES.join(', ')}` });
+  }
+
+  const id = Number(req.params.id);
+  const order = findOrder.get(id);
+
+  if (!order) {
+    return res.status(404).json({ error: 'Order not found' });
+  }
+
+  if (!NEXT_STATUSES[order.status].includes(status)) {
+    const allowed = NEXT_STATUSES[order.status];
+    const hint = allowed.length ? `it can only become: ${allowed.join(' or ')}` : 'it is final';
+    return res.status(409).json({ error: `Cannot move an order from ${order.status} to ${status}; ${hint}` });
+  }
+
+  updateStatus.run(status, id, order.status);
+  res.json(withItems(findOrder.get(id)));
 });
 
 export default router;
