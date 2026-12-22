@@ -39,6 +39,25 @@ const findLines = db.query(`
 
 // the AND status = ? part makes sure nobody changed the order since we read it
 const updateStatus = db.query('UPDATE orders SET status = ? WHERE id = ? AND status = ?');
+const findQuantities = db.query('SELECT menu_item_id, quantity FROM order_items WHERE order_id = ?');
+const putStockBack = db.query(`
+  INSERT INTO stock (menu_item_id, quantity) VALUES (?, ?)
+  ON CONFLICT (menu_item_id) DO UPDATE SET quantity = quantity + excluded.quantity, updated_at = datetime('now')
+`);
+
+// Change the status and, for a cancel, give the stock back, as one unit.
+// updateStatus only changes the row if the status is still the one we read, so only
+// the first cancel gets changes = 1; a second cancel changes nothing and returns stock never.
+const changeStatus = db.transaction((id, from, to) => {
+  if (updateStatus.run(to, id, from).changes !== 1) return false;
+
+  if (to === 'cancelled') {
+    for (const { menu_item_id, quantity } of findQuantities.all(id)) {
+      putStockBack.run(menu_item_id, quantity);
+    }
+  }
+  return true;
+});
 
 // add the items and the total to an order row
 function withItems(order) {
@@ -159,7 +178,10 @@ router.patch('/api/orders/:id/status', requireAdmin, (req, res) => {
     return res.status(409).json({ error: `Cannot move an order from ${order.status} to ${status}; ${hint}` });
   }
 
-  updateStatus.run(status, id, order.status);
+  if (!changeStatus(id, order.status, status)) {
+    return res.status(409).json({ error: 'The order was changed by someone else; check its status and try again' });
+  }
+
   res.json(withItems(findOrder.get(id)));
 });
 
