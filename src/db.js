@@ -66,4 +66,15 @@ db.run(`
   )
 `);
 
+// how many of each menu item the kitchen has left; one row per item.
+// A menu item with no row here counts as 0 in stock.
+// CREATE TABLE IF NOT EXISTS leaves old data alone, so an existing restaurant.db keeps working
+db.run(`
+  CREATE TABLE IF NOT EXISTS stock (
+    menu_item_id INTEGER PRIMARY KEY REFERENCES menu_items(id),
+    quantity INTEGER NOT NULL DEFAULT 0 CHECK (quantity >= 0),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  )
+`);
+
 export default db;
