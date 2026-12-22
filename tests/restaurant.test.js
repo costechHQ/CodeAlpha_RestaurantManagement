@@ -31,9 +31,12 @@ async function createTable(seats = 4) {
   return res.json();
 }
 
-async function createMenuItem(overrides = {}) {
+// every new dish starts with plenty of stock, so orders work; stock tests pass their own amount
+async function createMenuItem({ stock = 100, ...overrides } = {}) {
   const item = { name: 'Jollof Rice', category: 'Mains', price_cents: 1250, ...overrides };
-  return (await send('POST', '/api/menu', item, staff)).json();
+  const created = await (await send('POST', '/api/menu', item, staff)).json();
+  await send('PUT', `/api/stock/${created.id}`, { quantity: stock }, staff);
+  return created;
 }
 
 // a time in the future (reservations can't be in the past), e.g. 30 days from now at 18:00 UTC

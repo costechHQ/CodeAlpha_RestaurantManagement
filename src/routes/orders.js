@@ -8,6 +8,12 @@ const router = Router();
 
 const findTable = db.query('SELECT id, number FROM dining_tables WHERE id = ?');
 const findMenuItem = db.query('SELECT id, name, price_cents, available FROM menu_items WHERE id = ?');
+const findStock = db.query('SELECT quantity FROM stock WHERE menu_item_id = ?');
+// AND quantity >= ? is a safety net: stock can never go below zero
+const takeStock = db.query(`
+  UPDATE stock SET quantity = quantity - ?, updated_at = datetime('now')
+  WHERE menu_item_id = ? AND quantity >= ?
+`);
 const insertOrder = db.query('INSERT INTO orders (table_id) VALUES (?) RETURNING id, table_id, status, created_at');
 const insertLine = db.query(`
   INSERT INTO order_items (order_id, menu_item_id, quantity, unit_price_cents)
@@ -41,7 +47,7 @@ function withItems(order) {
   return { ...order, items, total_cents };
 }
 
-// Everything or nothing: if any item is bad, no order is saved
+// Everything or nothing: if any item is bad or out of stock, no order is saved and no stock is used
 const placeOrder = db.transaction((tableId, items) => {
   const table = findTable.get(tableId);
   if (!table) return { status: 404, error: 'Table not found' };
@@ -57,6 +63,11 @@ const placeOrder = db.transaction((tableId, items) => {
     const menuItem = findMenuItem.get(menuItemId);
     if (!menuItem) return { status: 404, error: `Menu item ${menuItemId} not found` };
     if (!menuItem.available) return { status: 409, error: `${menuItem.name} is not available` };
+    // a dish with no stock row counts as 0 left
+    const inStock = findStock.get(menuItemId)?.quantity ?? 0;
+    if (inStock < quantity) {
+      return { status: 409, error: `Not enough ${menuItem.name} in stock (${inStock} left, ${quantity} requested)` };
+    }
     lines.push({ menuItem, quantity });
   }
 
@@ -64,6 +75,10 @@ const placeOrder = db.transaction((tableId, items) => {
   const orderItems = lines.map(({ menuItem, quantity }) => {
     // copy today's price onto the order line, so later price changes don't affect it
     insertLine.run(order.id, menuItem.id, quantity, menuItem.price_cents);
+    // reduce stock in the same transaction as the order: both are saved, or neither
+    if (takeStock.run(quantity, menuItem.id, quantity).changes !== 1) {
+      throw new Error(`Stock for menu item ${menuItem.id} changed while placing the order`);
+    }
     return {
       menu_item_id: menuItem.id,
       name: menuItem.name,
