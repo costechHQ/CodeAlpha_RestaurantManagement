@@ -1,6 +1,6 @@
 # CodeAlpha Restaurant Management System
 
-A JSON API for running a restaurant: staff manage the menu and the tables, guests book tables, and orders move from the kitchen to the bill. Built for the CodeAlpha Backend Development internship.
+A JSON API for running a restaurant: staff manage the menu and the tables, staff track stock, guests book tables, and orders move from the kitchen to the bill. Built for the CodeAlpha Backend Development internship.
 
 ## Tech stack
 
@@ -27,13 +27,14 @@ bun run dev     # restarts on file changes
 bun run start   # runs once
 ```
 
-The API is at <http://localhost:3000>. Set `PORT` to use another port. The database file `restaurant.db` is created on first run, in the project folder.
+The API is at <http://localhost:3000>. Set `PORT` to use another port. The database file `restaurant.db` is created on first run, in the project folder. An older `restaurant.db` keeps all its data; the new `stock` table is added when the server starts.
 
 ## How it works
 
 - **Staff key:** endpoints marked *(staff)* need the key from `.env` in an `x-admin-key` header. If `ADMIN_KEY` is not set, nobody can use them. Everything else is open.
 - **Money:** prices are whole cents (`1250` means 12.50), so there are no rounding errors. Send and receive `price_cents`, never decimals.
 - **Order prices:** an order keeps the price from the moment it was placed. Changing the menu later does not change old orders.
+- **Stock:** staff set how many of each dish are left. Placing an order checks the stock and uses it up, in the same step as saving the order. If any dish is short, the whole order is refused and nothing changes. Cancelling an order gives its stock back, once only. A dish that was never given a stock amount counts as 0, so set stock before taking orders.
 - **Hiding, not deleting:** staff set `available` to `false` to take a dish off the menu. Old orders still show it.
 - **Reservations:** each booking holds its table for 2 hours. Two bookings on the same table less than 2 hours apart clash (exactly 2 hours apart is fine). The party must fit the table's seats, and the time must be in the future.
 - **Reservation code:** booking returns a private `code`. Whoever has it can cancel that booking, so guests need no account. Keep it safe.
@@ -220,7 +221,8 @@ curl -X POST http://localhost:3000/api/orders \
 - `400` for a missing table, an empty or invalid item list, or a bad quantity.
 - `404` if the table or a menu item does not exist, for example `{ "error": "Menu item 99 not found" }`.
 - `409` if an item is not available, for example `{ "error": "Chapman is not available" }`.
-- If any item fails, no order is saved at all.
+- `409` if there is not enough stock, for example `{ "error": "Not enough Suya in stock (1 left, 2 requested)" }`. A dish with no stock amount counts as 0 left.
+- If any item fails, no order is saved at all and no stock is used.
 
 #### `GET /api/orders/:id`
 
@@ -249,9 +251,52 @@ curl -X PATCH http://localhost:3000/api/orders/1/status \
   -d '{"status":"preparing"}'
 ```
 
-`200` the updated order.
+`200` the updated order. Moving an order to `cancelled` also puts its dishes back into stock. A second cancel is refused with `409`, so stock is never added twice.
 `400` for an unknown status. `404` if the order does not exist.
 `409` if the move is not allowed, for example `{ "error": "Cannot move an order from placed to served; it can only become: preparing or cancelled" }`.
+
+### Stock
+
+#### `GET /api/stock` *(staff)*
+
+Every menu item with how many are left. Items with no stock amount yet show `0`.
+
+```bash
+curl -H "x-admin-key: $KEY" http://localhost:3000/api/stock
+```
+
+`200`
+
+```json
+[
+  { "menu_item_id": 1, "name": "Jollof Rice", "quantity": 20 },
+  { "menu_item_id": 2, "name": "Suya", "quantity": 1 }
+]
+```
+
+#### `PUT /api/stock/:menuItemId` *(staff)*
+
+Sets the amount left for a dish (it replaces the old amount, it does not add to it). `quantity` is a whole number from 0 to 1000000.
+
+```bash
+curl -X PUT http://localhost:3000/api/stock/1 \
+  -H 'Content-Type: application/json' \
+  -H "x-admin-key: $KEY" \
+  -d '{"quantity":20}'
+```
+
+`200` `{ "menu_item_id": 1, "name": "Jollof Rice", "quantity": 20 }`
+`400` for a quantity that is negative, not a whole number or too big: `{ "error": "quantity must be a whole number from 0 to 1000000" }`. `404` `{ "error": "Menu item not found" }`.
+
+An order that is too big for the stock:
+
+```bash
+curl -X POST http://localhost:3000/api/orders \
+  -H 'Content-Type: application/json' \
+  -d '{"table_id":1,"items":[{"menu_item_id":1,"quantity":2},{"menu_item_id":2,"quantity":2}]}'
+```
+
+`409` `{ "error": "Not enough Suya in stock (1 left, 2 requested)" }`. No order is saved and the Jollof Rice stock is untouched.
 
 ## Tests
 
@@ -266,7 +311,7 @@ The tests use an in-memory database and their own admin key, so your `restaurant
 ```
 src/server.js          Express app
 src/db.js              SQLite connection and tables
-src/routes/            menu, tables, reservations and orders routes
+src/routes/            menu, stock, tables, reservations and orders routes
 src/utils/             admin check, input validation, order stages
 tests/                 bun tests
 ```
