@@ -297,3 +297,105 @@ test('an order can be cancelled before it is served, not after', async () => {
   await setStatus(second.id, 'served');
   expect((await setStatus(second.id, 'cancelled')).status).toBe(409);
 });
+
+// ---------- stock ----------
+
+async function stockOf(menuItemId) {
+  const list = await (await send('GET', '/api/stock', undefined, staff)).json();
+  return list.find((row) => row.menu_item_id === menuItemId).quantity;
+}
+
+test('staff can view and set stock, and bad input is refused', async () => {
+  const item = await createMenuItem({ stock: 0 });
+  expect(await stockOf(item.id)).toBe(0);
+
+  const set = await send('PUT', `/api/stock/${item.id}`, { quantity: 12 }, staff);
+  expect(set.status).toBe(200);
+  expect(await set.json()).toMatchObject({ menu_item_id: item.id, quantity: 12 });
+  expect(await stockOf(item.id)).toBe(12);
+
+  expect((await send('GET', '/api/stock')).status).toBe(401);
+  expect((await send('PUT', `/api/stock/${item.id}`, { quantity: 1 })).status).toBe(401);
+  for (const quantity of [-1, 1.5, '5', undefined, 1e30]) {
+    expect((await send('PUT', `/api/stock/${item.id}`, { quantity }, staff)).status).toBe(400);
+  }
+  expect((await send('PUT', '/api/stock/999999', { quantity: 1 }, staff)).status).toBe(404);
+  expect(await stockOf(item.id)).toBe(12);
+});
+
+test('placing an order lowers stock', async () => {
+  const table = await createTable();
+  const item = await createMenuItem({ stock: 10 });
+
+  const res = await order(table.id, [
+    { menu_item_id: item.id, quantity: 3 },
+    { menu_item_id: item.id, quantity: 2 }, // repeated dish: 3 + 2 = 5 in total
+  ]);
+
+  expect(res.status).toBe(201);
+  expect(await stockOf(item.id)).toBe(5);
+});
+
+test('an order is refused when stock is short, and nothing changes', async () => {
+  const table = await createTable();
+  const plenty = await createMenuItem({ name: 'Plenty', stock: 10 });
+  const scarce = await createMenuItem({ name: 'Scarce', stock: 1 });
+  const unstocked = await createMenuItem({ name: 'Never stocked', stock: 0 });
+  const before = await (await send('GET', '/api/orders', undefined, staff)).json();
+
+  // one dish is fine, the other is short: the whole order must be refused
+  const short = await order(table.id, [
+    { menu_item_id: plenty.id, quantity: 2 },
+    { menu_item_id: scarce.id, quantity: 2 },
+  ]);
+  expect(short.status).toBe(409);
+  expect((await short.json()).error).toContain('Scarce');
+
+  const none = await order(table.id, [{ menu_item_id: unstocked.id, quantity: 1 }]);
+  expect(none.status).toBe(409);
+
+  expect(await stockOf(plenty.id)).toBe(10);
+  expect(await stockOf(scarce.id)).toBe(1);
+  const after = await (await send('GET', '/api/orders', undefined, staff)).json();
+  expect(after.length).toBe(before.length);
+
+  // ordering exactly what is left works and takes stock to zero
+  expect((await order(table.id, [{ menu_item_id: scarce.id, quantity: 1 }])).status).toBe(201);
+  expect(await stockOf(scarce.id)).toBe(0);
+  expect((await order(table.id, [{ menu_item_id: scarce.id, quantity: 1 }])).status).toBe(409);
+});
+
+test('cancelling an order puts stock back, and a second cancel adds nothing', async () => {
+  const table = await createTable();
+  const item = await createMenuItem({ stock: 10 });
+  const other = await createMenuItem({ name: 'Side', stock: 4 });
+  const placed = await (
+    await order(table.id, [
+      { menu_item_id: item.id, quantity: 4 },
+      { menu_item_id: other.id, quantity: 2 },
+    ])
+  ).json();
+  expect(await stockOf(item.id)).toBe(6);
+  expect(await stockOf(other.id)).toBe(2);
+
+  expect((await setStatus(placed.id, 'cancelled')).status).toBe(200);
+  expect(await stockOf(item.id)).toBe(10);
+  expect(await stockOf(other.id)).toBe(4);
+
+  // cancelling again (twice) is refused and does not add stock a second time
+  expect((await setStatus(placed.id, 'cancelled')).status).toBe(409);
+  expect((await setStatus(placed.id, 'cancelled')).status).toBe(409);
+  expect(await stockOf(item.id)).toBe(10);
+  expect(await stockOf(other.id)).toBe(4);
+});
+
+test('an order that has been served keeps its stock used', async () => {
+  const table = await createTable();
+  const item = await createMenuItem({ stock: 5 });
+  const placed = await (await order(table.id, [{ menu_item_id: item.id, quantity: 2 }])).json();
+
+  await setStatus(placed.id, 'preparing');
+  await setStatus(placed.id, 'served');
+  expect((await setStatus(placed.id, 'cancelled')).status).toBe(409);
+  expect(await stockOf(item.id)).toBe(3);
+});
